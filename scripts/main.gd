@@ -8,7 +8,7 @@ const JourneyMap := preload("res://scripts/journey_map.gd")
 const DiagramPuzzle := preload("res://scripts/diagram_puzzle.gd")
 const TimelinePuzzle := preload("res://scripts/timeline_puzzle.gd")
 const ExhibitStage := preload("res://scripts/exhibit_stage.gd")
-const BG := Color("#14231f")
+const BG := UI.INK
 const PANEL := UI.GREEN
 const PAPER := UI.PAPER
 const MUTED := UI.MUTED
@@ -48,6 +48,10 @@ const EXHIBIT_NARRATION: Array[String] = [
 const MAP_ART := "res://assets/chapter_map.jpg"
 const EXHIBIT_ART := "res://assets/hangzhou_exhibit.jpg"
 
+const Errand := preload("res://scripts/errand.gd")
+var errands := {"library":{}, "lab":{}, "farewell":{}}
+var task_place := ""
+var album_return := "hub"
 var page := "title"
 var source_return := "title"
 var intro_step := 0
@@ -68,50 +72,60 @@ var notice := ""
 var root_box: VBoxContainer
 var map_art: Texture2D
 var exhibit_art: Texture2D
+var _changing_page := false
 
 
 func _ready() -> void:
+	resized.connect(queue_redraw)
 	map_art = load(MAP_ART)
 	exhibit_art = load(EXHIBIT_ART)
 	_render()
 
 
+var _sheet: Control
+
+
 func _render() -> void:
+	ChapterAudio.hush()
+	var previous := _sheet if UI.motion_enabled else null
 	for child in get_children():
+		if child == previous:
+			continue
 		remove_child(child)
 		child.queue_free()
-	var background := ColorRect.new()
-	background.color = BG
-	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(background)
-	var margin := MarginContainer.new()
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 45)
-	margin.add_theme_constant_override("margin_right", 45)
-	margin.add_theme_constant_override("margin_top", 25)
-	margin.add_theme_constant_override("margin_bottom", 25)
-	add_child(margin)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	margin.add_child(scroll)
-	root_box = VBoxContainer.new()
-	root_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root_box.add_theme_constant_override("separation", 14)
-	scroll.add_child(root_box)
-	_header()
-	match page:
-		"title": _title_page()
-		"intro": _intro_page()
-		"hub": _hub_page()
-		"library", "lab", "farewell": _investigation_page(page)
-		"diagram": _diagram_page()
-		"timeline": _timeline_page()
-		"card", "map": _puzzle_page(page == "map")
-		"ending": _ending_page()
-		"sources": _sources_page()
-	if notice != "":
-		_text("提示：" + notice, ACCENT, 18)
+	if page == "title":
+		var title := preload("res://scripts/title_screen.gd").new()
+		title.chosen.connect(_act)
+		_sheet = title
+		add_child(title)
+		title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	else:
+		_sheet = MarginContainer.new()
+		add_child(_sheet)
+		_sheet.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_chapter_page(_sheet)
+	if previous:
+		previous.process_mode = Node.PROCESS_MODE_DISABLED
+		previous.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
+		move_child(previous, -1)
+		var fade := previous.create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel()
+		fade.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		fade.tween_property(previous, "modulate:a", 0.0, 0.27)
+		fade.tween_property(previous, "position:x", -14.0, 0.27)
+		fade.chain().tween_callback(previous.queue_free)
+		UI.reveal(_sheet, 0.24)
+	else:
+		UI.reveal(_sheet, 0.32)
+
+
+func _draw() -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), BG)
+	var brass := Color("#bd835774")
+	draw_rect(Rect2(Vector2(13,12),size - Vector2(26,24)),brass,false,1)
+	for x in [17.0,size.x-17]:
+		for y in [16.0,size.y-16]:
+			draw_rect(Rect2(x-3,y-3,6,6),UI.GOLD,false,1)
+
 
 
 func _header() -> void:
@@ -124,6 +138,8 @@ func _header() -> void:
 		chapter.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		if intro_step >= 3 and page != "intro":
 			_nav_button(nav, "主线地图", "hub")
+		_nav_button(nav, "动画：开" if UI.motion_enabled else "动画：关", "toggle_motion")
+		UI.audio_toggle(nav)
 		_nav_button(nav, "史料来源", "sources")
 		_nav_button(nav, "重新开始", "reset")
 		_nav_button(nav, "退出章节", "quit")
@@ -176,31 +192,49 @@ func _section(title: String, body: String, tag: String) -> void:
 	_text("【" + tag + "】" + body, PAPER, 19)
 
 
-func _title_page() -> void:
-	var cover := Control.new()
-	cover.custom_minimum_size.y = 570
-	root_box.add_child(cover)
-	UI.illustration(cover, map_art)
+# Keep narrative art separate from runtime text and interactive room backgrounds.
+func _narrative_art(asset: String, height: float = 280.0) -> void:
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", UI.frame(Color("#14231fea"), UI.LINE, 29))
-	cover.add_child(panel)
-	panel.anchor_left = 0.046
-	panel.anchor_top = 0.17
-	panel.anchor_right = 0.49
-	panel.anchor_bottom = 0.83
-	var copy := VBoxContainer.new()
-	copy.add_theme_constant_override("separation", 15)
-	panel.add_child(copy)
-	_label(copy, "第四章  /  1940—1946", ACCENT, 17)
-	_label(copy, "从黔北到杭州", PAPER, 45)
-	var intro := _label(copy, "找出一件陪浙大师生走过西迁的物件，为它写一张展品题签。", PAPER, 20)
-	intro.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	UI.button_skin(_action_button(copy, "开始章节", "start"), true)
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 10)
-	copy.add_child(actions)
-	_action_button(actions, "史料来源", "sources")
-	_action_button(actions, "退出章节", "quit")
+	panel.add_theme_stylebox_override("panel", UI.frame(UI.INK, UI.GOLD, 3, 0))
+	panel.custom_minimum_size.y = height
+	root_box.add_child(panel)
+	var picture := TextureRect.new()
+	picture.texture = load("res://assets/narrative/" + asset + ".png")
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	picture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(picture)
+
+
+func _chapter_page(margin: MarginContainer) -> void:
+
+	margin.add_theme_constant_override("margin_left", 45)
+	margin.add_theme_constant_override("margin_right", 45)
+	margin.add_theme_constant_override("margin_top", 25)
+	margin.add_theme_constant_override("margin_bottom", 25)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	margin.add_child(scroll)
+	root_box = VBoxContainer.new()
+	root_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root_box.add_theme_constant_override("separation", 14)
+	scroll.add_child(root_box)
+	_header()
+	match page:
+		"intro": _intro_page()
+		"hub": _hub_page()
+		"errand": _errand_page()
+		"album": _album_page()
+		"library", "lab", "farewell": _investigation_page(page)
+		"diagram": _diagram_page()
+		"timeline": _timeline_page()
+		"card", "map": _puzzle_page(page == "map")
+		"ending": _ending_page()
+		"sources": _sources_page()
+	if notice != "":
+		_text("提示：" + notice, ACCENT, 18)
 
 
 func _intro_page() -> void:
@@ -208,8 +242,9 @@ func _intro_page() -> void:
 		0:
 			_migration_map()
 		1:
+			_narrative_art("F02")
 			_section("1944 · 来访者", "10 月 22 日，李约瑟与桃乐赛到浙大参观。档案馆大事记记载了李约瑟的评价。", "史实 · 档案馆第 25 条")
-			_text("李约瑟：‘这些实验设备怎样继续用于教学？’", PAPER)
+			_dialogue("visitor","李约瑟","这些实验设备怎样继续用于教学？")
 			_text("上句是演绎对白，并非史料原话。", MUTED, 16)
 			_choice("先看实验设备", "intro_machine")
 			_choice("先看师生的课堂", "intro_people")
@@ -220,9 +255,15 @@ func _intro_page() -> void:
 				_section("1944 · 实验课", "镜头停在实验台边的师生身上。学校怎样在黔北继续上课，是你之后要查的线索。", "演绎镜头")
 			_choice("继续 · 1946 年委托", "intro_commission")
 		3:
+			_narrative_art("Alan")
 			_section("1946 · 空白题签", "师生即将陆续返杭。虚构的展陈助理受托写一张黔北办学成果题签。", "演绎")
-			_text("阿岚：‘题名、年代、用途、去向和来源，至少要说清楚。’", PAPER)
+			_dialogue("library","阿岚","题名、年代、用途、去向和来源，至少要说清楚。")
 			_choice("接过题签，打开地图", "hub")
+
+
+func _dialogue(who: String, speaker: String, line: String) -> void:
+	_text("%s：‘%s’" % [speaker,line],PAPER)
+	ChapterAudio.say(who,line)
 
 
 func _migration_map() -> void:
@@ -235,6 +276,7 @@ func _migration_map() -> void:
 	var next := _action_button(root_box, "继续 · 1944 年参观", "intro_next")
 	next.disabled = not (visited_places.has("zunyi") and visited_places.has("meitan"))
 	map.location_selected.connect(func(id: String) -> void:
+		ChapterAudio.play("bell",-6,1.12 if id == "meitan" else 0.94)
 		visited_places[id] = true
 		map.refresh(visited_places)
 		next.disabled = not (visited_places.has("zunyi") and visited_places.has("meitan"))
@@ -260,6 +302,7 @@ func _hub_page() -> void:
 	var journal := _side_panel(columns, 310)
 	_label(journal, "展品题签", ACCENT, 25)
 	journal.add_child(HSeparator.new())
+	_action_button(journal, "委托与集章册   %d / 3" % _seal_count(), "album")
 	var lab_progress := _room_progress("lab")
 	var dates := _room_progress("farewell")
 	_label(journal, "压气机证据  %d / %d" % [lab_progress.x, lab_progress.y], PAPER, 17)
@@ -313,7 +356,24 @@ func _investigation_page(location: String) -> void:
 	var details := _side_panel(columns, 302)
 	var progress := _label(details, _room_progress_text(location), ACCENT, 16)
 	details.add_child(HSeparator.new())
-	var title := _label(details, "调查记录", PAPER, 23)
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 12)
+	details.add_child(heading)
+	var portrait := TextureRect.new()
+	var face := AtlasTexture.new()
+	face.atlas = InvestigationRoom.ATLAS
+	var src: Rect2 = InvestigationRoom.PORTRAITS[location]
+	var center := src.position.x + src.size.x * (0.36 if location == "library" else 0.5)
+	face.region = Rect2(center - 154, 0, 308, 308)
+	portrait.texture = face
+	portrait.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.custom_minimum_size = Vector2(64,64)
+	portrait.hide()
+	heading.add_child(portrait)
+	var title := _label(heading, "调查记录", PAPER, 23)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	var source := _label(details, "", MUTED, 15)
 	source.hide()
 	var body := _label(details, room_data["prompt"], PAPER, 18)
@@ -343,9 +403,17 @@ func _investigation_page(location: String) -> void:
 		room.refresh()
 		progress.text = _room_progress_text(location)
 		title.text = hotspot["name"]
+		portrait.visible = Investigations.GUIDE_TOPICS.has(id)
+		if portrait.visible:
+			ChapterAudio.say(location,hotspot["body"])
+		else:
+			ChapterAudio.hush()
+			ChapterAudio.play("flip",-3)
+		UI.reveal(heading, 0.16)
 		source.text = hotspot["tag"]
 		source.show()
 		body.text = hotspot["body"]
+		UI.reveal(body)
 		for child in interactions.get_children():
 			interactions.remove_child(child)
 			child.queue_free()
@@ -363,8 +431,10 @@ func _investigation_page(location: String) -> void:
 
 func _room_interactions(id: String, actions: VBoxContainer, body: Label, source: Label, room: InvestigationRoom) -> void:
 	if Investigations.GUIDE_TOPICS.has(id):
+		var place := id.trim_suffix("_guide")
+		UI.button_skin(_action_button(actions, "查看纪念章" if errands[place].get("done",false) else "接受委托 · " + Errand.NAMES[place].split(" · ")[1], "task_" + place),true)
 		for topic: Array in Investigations.GUIDE_TOPICS[id]:
-			_interaction_button(actions, topic[0], _reveal_record.bind(body, topic[1]))
+			_interaction_button(actions, topic[0], _reveal_record.bind(body, topic[1], place))
 	match id:
 		"library_desk":
 			_loan_card(actions, body)
@@ -373,6 +443,7 @@ func _room_interactions(id: String, actions: VBoxContainer, body: Label, source:
 		"farewell_thanks":
 			for notice_card: Array in Investigations.FAREWELL_NOTICES:
 				_interaction_button(actions, notice_card[0], func() -> void:
+					ChapterAudio.play("paper",-3)
 					source.text = notice_card[1]
 					_reveal_record(body, notice_card[2])
 				)
@@ -388,6 +459,7 @@ func _loan_card(actions: VBoxContainer, body: Label) -> void:
 	UI.button_skin(flip, true)
 	actions.add_child(flip)
 	flip.pressed.connect(func() -> void:
+		ChapterAudio.play("flip")
 		var to_back := flip.text == "翻到借阅卡背面"
 		if to_back:
 			loan_mark_read = true
@@ -410,8 +482,10 @@ func _catalog_shelf(actions: VBoxContainer, body: Label, source: Label, room: In
 	for book: Dictionary in Investigations.CATALOG:
 		var spine := _interaction_button(shelf, "%s\n%s" % [book["mark"], book["name"]], func() -> void:
 			if book["mark"] != Investigations.LOAN_MARK:
+				ChapterAudio.result(false)
 				_reveal_record(body, "这本书的记号是 %s，和借阅卡对不上。" % book["mark"])
 				return
+			ChapterAudio.result(true,true)
 			library_book_found = true
 			room.show_catalog_book()
 			source.text = "演绎道具 · 工学讲义"
@@ -422,10 +496,11 @@ func _catalog_shelf(actions: VBoxContainer, body: Label, source: Label, room: In
 		spine.add_theme_stylebox_override("normal", UI.frame(book["color"].darkened(0.62), book["color"]))
 
 
-func _reveal_record(label: Label, value: String) -> void:
+func _reveal_record(label: Label, value: String, who := "") -> void:
+	if who != "":
+		ChapterAudio.say(who,value)
 	label.text = value
-	label.modulate.a = 0.42
-	label.create_tween().tween_property(label, "modulate:a", 1.0, 0.20)
+	UI.reveal(label)
 
 
 func _diagram_page() -> void:
@@ -444,12 +519,27 @@ func _diagram_page() -> void:
 	if inspected_hotspots.has("lab_machine"):
 		reveal.call()
 	diagram.solved.connect(func() -> void:
+		ChapterAudio.result(true,true)
 		inspected_hotspots["lab_machine"] = true
 		reveal.call()
 	)
 
 
 func _timeline_page() -> void:
+	# Illustrative sequence only; puzzle order and completion logic remain independent.
+	var strip := HBoxContainer.new()
+	strip.add_theme_constant_override("separation", 8)
+	root_box.add_child(strip)
+	for asset: String in ["F03", "F04", "F05", "F06"]:
+		var picture := TextureRect.new()
+		picture.texture = load("res://assets/narrative/" + asset + ".png")
+		picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		picture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		picture.custom_minimum_size.y = 120
+		picture.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		strip.add_child(picture)
 	_text("复原送别时间线", ACCENT, 29)
 	_text("把四张事件卡按发生顺序从左往右排。拖动或先后点击两张卡都能交换位置。", MUTED, 17)
 	var board := TimelinePuzzle.new()
@@ -459,6 +549,7 @@ func _timeline_page() -> void:
 	UI.button_skin(next, true)
 	next.visible = timeline_done
 	board.solved.connect(func() -> void:
+		ChapterAudio.result(true,true)
 		timeline_done = true
 		next.show()
 	)
@@ -519,11 +610,13 @@ func _puzzle_page(is_destination: bool) -> void:
 	board.place_requested.connect(func(card_index: int, target_index: int) -> void:
 		var expected := DESTINATION_SOLUTION[card_index] if is_destination else card_index
 		if target_index != expected:
+			ChapterAudio.result(false)
 			var hint := DESTINATION_HINTS[card_index] if is_destination else "这张卡对应「%s」。" % EVIDENCE_TARGETS[expected]
 			board.refresh(hint, true)
 			return
 		placements[card_index] = target_index
 		next.visible = not placements.has(-1)
+		ChapterAudio.result(true,next.visible)
 		board.refresh(completion if next.visible else "卡片已归位。")
 		board.highlight_placement(target_index)
 	)
@@ -539,12 +632,16 @@ func _ending_page() -> void:
 		root_box.add_child(choices)
 		for index in EXHIBIT_TITLES.size():
 			UI.button_skin(_action_button(choices, EXHIBIT_TITLES[index], "title_%d" % index), index == title_choice)
+	if quiz_step == 3:
+		_narrative_art("F08", 300.0)
 	var stage := ExhibitStage.new()
 	var description := "这台%s于 1934 年购入，经历西迁，在黔北用于工学实验教学，%s。1946 年 5 月 7 日起，遵义师生分批返杭。" % [EVIDENCE_CARDS[card_slots[0]], EVIDENCE_CARDS[card_slots[2]]]
 	stage.setup(exhibit_art, EXHIBIT_TITLES[title_choice], description, exhibit_mounted)
 	root_box.add_child(stage)
+	stage.visible = quiz_step != 3
 	if not exhibit_mounted:
 		stage.mounted.connect(func() -> void:
+			ChapterAudio.result(true,true)
 			exhibit_mounted = true
 			_render.call_deferred()
 		)
@@ -555,6 +652,7 @@ func _ending_page() -> void:
 		var exits := HBoxContainer.new()
 		exits.add_theme_constant_override("separation", 12)
 		root_box.add_child(exits)
+		_action_button(exits, "纪念册  %d / 3" % _seal_count(), "album")
 		_action_button(exits, "查看史料来源", "sources")
 		_action_button(exits, "重新游玩", "reset")
 		return
@@ -592,14 +690,30 @@ func _map_done() -> bool:
 
 
 func _act(action: String) -> void:
+	if _changing_page:
+		return
+	if action == "toggle_motion":
+		UI.motion_enabled = not UI.motion_enabled
+		_render()
+		return
+	# Lock before awaiting so double clicks cannot skip dialogue or quiz questions.
+	_changing_page = true
+	if action not in ["quit","reset","quiz_correct","quiz_wrong"]:
+		ChapterAudio.play("paper",-7.0)
 	notice = ""
 	match action:
 		"quit":
-			get_tree().quit()
+			ChapterAudio.shutdown()
 			return
 		"reset":
 			get_tree().reload_current_scene()
 			return
+		"album":
+			album_return = page
+			page = "album"
+		"task_library", "task_lab", "task_farewell":
+			task_place = action.trim_prefix("task_")
+			page = "errand"
 		"start":
 			page = "intro"
 		"intro_next":
@@ -617,7 +731,9 @@ func _act(action: String) -> void:
 			page = source_return
 		"quiz_correct":
 			quiz_step += 1
+			ChapterAudio.result(true,quiz_step == 3)
 		"quiz_wrong":
+			ChapterAudio.result(false)
 			notice = "再看一次来源卡；答错不会清除进度。"
 		"title_0":
 			title_choice = 0
@@ -626,3 +742,55 @@ func _act(action: String) -> void:
 		_:
 			page = action
 	_render()
+	if UI.motion_enabled:
+		await get_tree().create_timer(0.23).timeout
+	_changing_page = false
+
+
+
+func _seal_count() -> int:
+	var total := 0
+	for data: Dictionary in errands.values():
+		if data.get("done",false):
+			total += 1
+	return total
+
+
+func _errand_page() -> void:
+	var game := Errand.new()
+	root_box.add_child(game)
+	game.setup(task_place,errands[task_place])
+	_text("演绎小游戏 · 点击左侧人物求助。可随时离开，本次章节内保留已完成的步骤。",MUTED,16)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation",12)
+	root_box.add_child(row)
+	_action_button(row,"返回调查现场",task_place)
+	var album := _action_button(row,"打开集章册","album")
+	game.completed.connect(func(): UI.button_skin(album,true))
+
+
+func _album_page() -> void:
+	var count := _seal_count()
+	_text("黔北纪念册     %d / 3" % count,ACCENT,28)
+	if count == 3:
+		_narrative_art("F07",230.0)
+		_text("三枚印记 · 一路同行",PAPER,24)
+		_text("书页留着阿岚的记号，仪表旁有周宁的笔迹。翻到最后一页，陈叔画了两支箭头，一支指向杭州，一支留在黔北。",MUTED,17)
+	else:
+		_text("到调查现场找三位朋友接取委托。集齐三枚纪念章，解锁同行纪念页。",MUTED,18)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation",16)
+	root_box.add_child(row)
+	for place: String in errands:
+		var data: Dictionary = errands[place]
+		var done: bool = data.get("done",false)
+		var card := _side_panel(row,260)
+		card.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_label(card,Errand.NAMES[place],PAPER,20)
+		_label(card,"◆  " + Errand.SEALS[place] if done else "进度  %d / %d" % [data.get("count",0),5 if place == "farewell" else 3],ACCENT,21)
+		if data.is_empty():
+			_action_button(card,"前往现场",place)
+		else:
+			_action_button(card,"查看印章" if done else "继续委托","task_" + place)
+	_choice("返回主线地图" if album_return == "errand" else "返回上一页",album_return if album_return != "errand" else "hub")
+

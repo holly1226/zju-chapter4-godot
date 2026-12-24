@@ -61,10 +61,12 @@ func _refresh() -> void:
 
 
 func _turn(index: int) -> void:
+	ChapterAudio.play("tick",1,0.75)
 	_turns[index] = (_turns[index] + 1) % 4
 	_refresh()
 	if _connected == CELLS.size():
-		create_tween().tween_method(_animate, 0.0, 1.0, 0.7)
+		if UI.motion_enabled:
+			create_tween().tween_method(_animate, 0.0, 1.0, 0.7)
 		solved.emit()
 
 

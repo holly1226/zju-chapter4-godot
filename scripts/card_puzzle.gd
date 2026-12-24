@@ -3,11 +3,11 @@ extends VBoxContainer
 signal place_requested(card_index: int, target_index: int)
 
 const UI := preload("res://scripts/archive_ui.gd")
-const PAPER := Color("#f4ead7")
-const INK := Color("#20342e")
-const GREEN := Color("#17332d")
-const GOLD := Color("#e7b45a")
-const MUTED := Color("#b8c8b8")
+const PAPER := UI.PAPER
+const INK := UI.INK
+const GREEN := UI.GREEN
+const GOLD := UI.GOLD
+const MUTED := UI.MUTED
 
 var _cards: Array[String]
 var _targets: Array[String]
@@ -87,17 +87,13 @@ func _button(parent: Container, height: float, cursor: Control.CursorShape) -> B
 
 
 func _style(fill: Color, border: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = fill
-	style.border_color = border
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(7)
-	style.content_margin_left = 17
-	style.content_margin_right = 17
-	return style
+	return UI.frame(fill, border, 17, 4)
 
 
 func _style_button(button: Button, fill: Color, border: Color, font: Color) -> void:
+	var cursor := button.mouse_default_cursor_shape
+	UI.button_skin(button)
+	button.mouse_default_cursor_shape = cursor
 	button.add_theme_color_override("font_color", font)
 	button.add_theme_color_override("font_hover_color", font)
 	button.add_theme_color_override("font_pressed_color", font)
@@ -107,7 +103,7 @@ func _style_button(button: Button, fill: Color, border: Color, font: Color) -> v
 	button.add_theme_stylebox_override("hover", _style(fill.lightened(0.08), GOLD))
 	button.add_theme_stylebox_override("pressed", _style(fill.lightened(0.13), GOLD))
 	button.add_theme_stylebox_override("disabled", _style(GREEN, Color("#38564b")))
-	button.add_theme_stylebox_override("focus", _style(Color.TRANSPARENT, GOLD))
+	# Keep the shared high-contrast focus outline.
 
 
 func refresh(message: String, error := false) -> void:
@@ -129,6 +125,8 @@ func refresh(message: String, error := false) -> void:
 		_style_button(button, GREEN, Color("#9ab59d") if not occupants.is_empty() else Color("#67847a"), PAPER)
 
 	_feedback.text = message
+	if is_inside_tree():
+		UI.reveal(_feedback)
 	_feedback.add_theme_color_override("font_color", Color("#ffb0a0") if error else GOLD)
 
 
@@ -138,6 +136,7 @@ func _select(card_index: int) -> void:
 
 
 func _read_clue(card_index: int) -> void:
+	ChapterAudio.play("flip")
 	refresh(_clues[card_index])
 
 
@@ -176,5 +175,8 @@ func _submit(card_index: int, target_index: int) -> void:
 
 func highlight_placement(target_index: int) -> void:
 	var target := _target_buttons[target_index]
+	if not UI.motion_enabled:
+		target.modulate = Color.WHITE
+		return
 	target.modulate = Color("#ffdb8a")
 	create_tween().tween_property(target, "modulate", Color.WHITE, 0.42)

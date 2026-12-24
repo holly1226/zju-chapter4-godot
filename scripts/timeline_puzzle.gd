@@ -100,6 +100,7 @@ func _drop(_position: Vector2, source: int, target: int) -> void:
 
 
 func _swap(first: int, second: int) -> void:
+	ChapterAudio.play("flip")
 	var previous := _order[first]
 	_order[first] = _order[second]
 	_order[second] = previous
@@ -112,6 +113,7 @@ func _swap(first: int, second: int) -> void:
 
 
 func _toggle_notes() -> void:
+	ChapterAudio.play("paper",-3)
 	_notes_open = not _notes_open
 	_refresh()
 
@@ -119,6 +121,7 @@ func _toggle_notes() -> void:
 func _check() -> void:
 	for index in range(1, _order.size()):
 		if _order[index - 1] > _order[index]:
+			ChapterAudio.result(false)
 			_feedback.text = "先发生的是「%s」。可以翻开日期摘记再核对。" % EVENTS[_order[index]]
 			return
 	_solved = true

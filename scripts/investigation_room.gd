@@ -6,9 +6,10 @@ const ROOM_SIZE := Vector2(770, 404)
 const WALK_AREA := Rect2(33, 315, 704, 68)
 const WALK_SPEED := 560.0
 const HOVER_TIME := 0.48
-const GOLD := Color("#e7b45a")
-const INK := Color("#1c2b29")
-const PAPER := Color("#f4ead7")
+const UI := preload("res://scripts/archive_ui.gd")
+const GOLD := UI.GOLD
+const INK := UI.INK
+const PAPER := UI.PAPER
 const WOOD := Color("#865945")
 const BACKDROPS := {
 	"library": "res://assets/library.jpg",
@@ -16,6 +17,8 @@ const BACKDROPS := {
 	"farewell": "res://assets/farewell.jpg",
 }
 
+var _location := ""
+var _glow: Array[float] = []
 var _backdrop: Texture2D
 var _hotspots: Array = []
 var _visited: Dictionary
@@ -33,15 +36,27 @@ var _last_read := -1
 var _desk_has_book := false
 var _scale := 1.0
 var _origin := Vector2.ZERO
+const ATLAS := preload("res://assets/scholars.png")
+const PORTRAITS := {"library": Rect2(128,0,445,724), "lab": Rect2(650,0,320,724), "farewell": Rect2(1190,0,328,724)}
+var _foot_distance := 0.0
+var _right_foot := false
+var _stride := 0.0
+var _left := false
+var _walking := false
+var _walk_velocity := Vector2.ZERO
 
 
 func setup(location: String, hotspots: Array, visited: Dictionary) -> void:
+	_location = location
 	_backdrop = load(BACKDROPS[location])
 	_hotspots = hotspots
+	_glow.resize(hotspots.size())
+	_glow.fill(0.0)
 	_visited = visited
 	custom_minimum_size = Vector2(470, 404)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	clip_contents = true
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	for index in _hotspots.size():
 		var button := Button.new()
 		button.flat = true
@@ -115,6 +130,7 @@ func _stop_following() -> void:
 	_hover_read = false
 	if _pending == -1:
 		_destination = _player
+	_walk_velocity = Vector2.ZERO
 	queue_redraw()
 
 
@@ -166,6 +182,12 @@ func _inspect(index: int) -> void:
 
 
 func _process(delta: float) -> void:
+	var nearby := _nearby_hotspot()
+	for i in _glow.size():
+		var target := 1.0 if i == _hovered or i == _pending or i == nearby else 0.0
+		if _glow[i] != target:
+			_glow[i] = move_toward(_glow[i], target, delta * 6.0) if UI.motion_enabled else target
+			queue_redraw()
 	var direction := Vector2(
 		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT))
 		- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),
@@ -173,23 +195,47 @@ func _process(delta: float) -> void:
 		- float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP))
 	)
 	var previous := _player
+	var desired_velocity := Vector2.ZERO
 	if direction != Vector2.ZERO:
 		_pending = -1
 		if _pointer_driving:
 			_stop_following()
-		_player += direction.normalized() * WALK_SPEED * 0.64 * delta
-		_player = _player.clamp(WALK_AREA.position, WALK_AREA.end)
+		desired_velocity = direction.normalized() * WALK_SPEED * 0.64
 		_destination = _player
 	elif _pending >= 0:
-		_player = _player.move_toward(_destination, WALK_SPEED * delta)
-		if _player == _destination:
+		var before := _player
+		_advance(delta)
+		desired_velocity = (_player - before) / maxf(delta, 0.001)
+		if _player.distance_to(_destination) < 1.0:
+			_player = _destination
 			var index := _pending
 			_pending = -1
 			_inspect(index)
 	elif _pointer_driving:
 		_follow_pointer(delta)
-	if previous != _player:
+	else:
+		_walk_velocity = _walk_velocity.move_toward(Vector2.ZERO, WALK_SPEED * 2.8 * delta)
+	if direction != Vector2.ZERO:
+		_walk_velocity = _walk_velocity.move_toward(desired_velocity, WALK_SPEED * 4.0 * delta)
+		_player = (_player + _walk_velocity * delta).clamp(WALK_AREA.position, WALK_AREA.end)
+	_walking = previous != _player
+	if _walking:
+		if absf(previous.x - _player.x) > 0.01:
+			_left = _player.x < previous.x
+		var traveled := previous.distance_to(_player)
+		_stride += traveled * 0.065
+		_foot_distance += traveled
+		if _foot_distance >= 96.0:
+			_foot_distance = fmod(_foot_distance,96.0)
+			_right_foot = not _right_foot
+			ChapterAudio.play("step_a" if _right_foot else "step_b",-6,randf_range(0.94,1.07))
 		queue_redraw()
+
+
+func _advance(delta: float) -> void:
+	var distance := _player.distance_to(_destination)
+	var speed := minf(WALK_SPEED, maxf(55.0, distance * 11.0))
+	_player = _player.move_toward(_destination, speed * delta)
 
 
 func _follow_pointer(delta: float) -> void:
@@ -197,7 +243,7 @@ func _follow_pointer(delta: float) -> void:
 		_destination = _approach_point(_hovered)
 	else:
 		_destination = _pointer_point.clamp(WALK_AREA.position, WALK_AREA.end)
-	_player = _player.move_toward(_destination, WALK_SPEED * delta)
+	_advance(delta)
 	if _hovered >= 0 and not _hover_read and _player.distance_squared_to(_destination) <= 16.0:
 		_hover_elapsed += delta
 		queue_redraw()
@@ -213,11 +259,14 @@ func _draw() -> void:
 		var hotspot: Dictionary = _hotspots[index]
 		var center := _approach_point(index).x
 		var checked := _visited.has(hotspot["id"])
-		var active := index == _hovered or index == _pending or index == nearby
+		var glow := _glow[index]
 		var frame := _hotspot_rect(index)
-		if active:
-			draw_rect(frame, Color("#f2ca7a24"))
-			draw_rect(frame, GOLD, false, 2)
+		if glow > 0.0:
+			draw_rect(frame, Color(GOLD, glow * 0.13))
+			var box := frame.grow(4.0 * (1.0 - glow))
+			for d in [Vector2.ONE, -Vector2.ONE, Vector2(1,-1), Vector2(-1,1)]:
+				var corner: Vector2 = box.get_center() - box.size * d * 0.5
+				draw_polyline(PackedVector2Array([corner + Vector2(0,16*d.y),corner,corner + Vector2(16*d.x,0)]),Color(GOLD,glow),2.0,true)
 		_draw_object(hotspot["art"], Vector2(center, 220))
 		draw_rect(Rect2(center - 58, 234, 116, 29), INK)
 		draw_line(Vector2(center - 58, 263), Vector2(center + 58, 263), Color("#a5c4ab") if checked else GOLD, 2)
@@ -228,7 +277,7 @@ func _draw() -> void:
 			draw_circle(Vector2(center + 47, 244), 3, GOLD, true, -1, true)
 	if _pointer_driving and _hovered == -1 and _player.distance_to(_destination) > 12:
 		draw_arc(_destination, 11, 0, TAU, 20, Color("#f4ead79c"), 1.2, true)
-	_draw_person(_player, Color("#d49c50"), true)
+	_draw_person(_player, true)
 	if nearby >= 0 and _pending == -1 and not _pointer_driving:
 		var prompt := _player + Vector2(25, -32)
 		draw_circle(prompt, 12, INK, true, -1, true)
@@ -273,7 +322,7 @@ func _draw_object(art: String, at: Vector2) -> void:
 					draw_line(at + Vector2(27, -47), at + Vector2(27, -77), Color("#9eab9d"), 5)
 					draw_circle(at + Vector2(27, -78), 12, GOLD, true, -1, true)
 		"guide":
-			_draw_person(at, Color("#759787"), false)
+			_draw_person(at, false)
 		"crate":
 			draw_rect(Rect2(at + Vector2(-45, -54), Vector2(90, 54)), WOOD)
 			draw_rect(Rect2(at + Vector2(-40, -49), Vector2(80, 44)), Color("#bd9871"), false, 3)
@@ -288,16 +337,18 @@ func _draw_object(art: String, at: Vector2) -> void:
 				draw_line(at + Vector2(-24, y), at + Vector2(24, y), WOOD, 2)
 
 
-func _draw_person(at: Vector2, coat: Color, player: bool) -> void:
-	var bob := sin(Time.get_ticks_msec() * 0.025) * 2 if player and _destination != _player else 0.0
-	var person_scale := _scale * (0.8 if player else 1.0)
-	draw_set_transform(_origin + at * _scale, 0, Vector2.ONE * person_scale)
-	draw_circle(Vector2(0, -2), 15, Color("#23352c"), true, -1, true)
-	draw_rect(Rect2(-10, -21, 7, 17 + bob), INK)
-	draw_rect(Rect2(3, -21, 7, 17 - bob), INK)
-	draw_rect(Rect2(-15, -47 + bob, 30, 29), coat)
-	draw_circle(Vector2(0, -54 + bob), 12, Color("#bf8f69"), true, -1, true)
-	draw_line(Vector2(-11, -60 + bob), Vector2(11, -60 + bob), INK, 5)
-	if player:
-		draw_arc(Vector2.ZERO, 16, 0, TAU, 22, GOLD, 1.5, true)
+# Three-head-tall game sprites; colours and silhouettes follow the narrative art.
+func _draw_person(at: Vector2, player: bool) -> void:
+	var src: Rect2 = Rect2(1720,0,320,724) if player else PORTRAITS[_location]
+	var moving := player and _walking and UI.motion_enabled
+	var height := 95.0 if player else 119.0
+	var width := height * src.size.x / src.size.y
+	var anchor := 0.36 if not player and _location == "library" else 0.5
+	var lift := absf(sin(_stride)) * 4.0 if moving else 0.0
+	var sway := sin(_stride) * 0.045 if moving else 0.0
+	var facing := -1.0 if (player and _left) or (not player and _player.x < at.x) else 1.0
+	draw_set_transform(_origin + at * _scale, 0, Vector2(1,0.24) * _scale)
+	draw_circle(Vector2.ZERO, 23, Color("#27131c88"), true, -1, true)
+	draw_set_transform(_origin + (at - Vector2(0,lift)) * _scale, sway, Vector2(facing,1) * _scale)
+	draw_texture_rect_region(ATLAS, Rect2(-width * anchor,-height,width,height),src)
 	draw_set_transform(_origin, 0, Vector2.ONE * _scale)
